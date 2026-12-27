@@ -347,6 +347,211 @@ def translate_lua_file(text, trans_map):
     return "".join(out_lines), replaced
 
 
+UTF8_LUA_HELPERS = """local function _ru_u8len(s)
+\tlocal _, n = string.gsub(tostring(s or ""), "[^\\128-\\191]", "");
+\treturn n;
+end
+local function _ru_u8sub(s, maxc)
+\ts = tostring(s or "");
+\tif maxc <= 0 then return "" end
+\tlocal i, n, len = 1, 0, string.len(s);
+\twhile i <= len do
+\t\tlocal b = string.byte(s, i);
+\t\tlocal step = (b < 128) and 1 or ((b < 224) and 2 or ((b < 240) and 3 or 4));
+\t\tn = n + 1;
+\t\tif n > maxc then return string.sub(s, 1, i - 1) end
+\t\ti = i + step;
+\tend
+\treturn s;
+end
+local _RU_UP = {
+\t["а"]="А",["б"]="Б",["в"]="В",["г"]="Г",["д"]="Д",["е"]="Е",["ё"]="Ё",["ж"]="Ж",
+\t["з"]="З",["и"]="И",["й"]="Й",["к"]="К",["л"]="Л",["м"]="М",["н"]="Н",["о"]="О",
+\t["п"]="П",["р"]="Р",["с"]="С",["т"]="Т",["у"]="У",["ф"]="Ф",["х"]="Х",["ц"]="Ц",
+\t["ч"]="Ч",["ш"]="Ш",["щ"]="Щ",["ъ"]="Ъ",["ы"]="Ы",["ь"]="Ь",["э"]="Э",["ю"]="Ю",["я"]="Я"
+};
+local _RU_LO = {};
+for lo, up in pairs(_RU_UP) do _RU_LO[up] = lo end
+local function _ru_u8cap(s)
+\ts = tostring(s or "");
+\tif s == "" then return "" end
+\tlocal b = string.byte(s, 1);
+\tif b < 128 then return string.upper(string.sub(s, 1, 1))..string.sub(s, 2) end
+\tlocal ch = string.sub(s, 1, 2);
+\treturn (_RU_UP[ch] or ch)..string.sub(s, 3);
+end
+local function _ru_u8decap(s)
+\ts = tostring(s or "");
+\tif s == "" then return "" end
+\tlocal b = string.byte(s, 1);
+\tif b < 128 then return string.lower(string.sub(s, 1, 1))..string.sub(s, 2) end
+\tlocal ch = string.sub(s, 1, 2);
+\treturn (_RU_LO[ch] or ch)..string.sub(s, 3);
+end
+local function _ru_u8lower(s)
+\ts = string.lower(tostring(s or ""));
+\treturn (string.gsub(s, "[\\208\\209][\\128-\\191]", function(c) return _RU_LO[c] or c end));
+end
+local function _ru_u8upper(s)
+\ts = string.upper(tostring(s or ""));
+\treturn (string.gsub(s, "[\\208\\209][\\128-\\191]", function(c) return _RU_UP[c] or c end));
+end
+local function _ru_has_lower(s)
+\ts = tostring(s or "");
+\tif string.find(s, "%l") then return true end
+\tfor c in string.gmatch(s, "[\\208\\209][\\128-\\191]") do if _RU_UP[c] then return true end end
+\treturn false;
+end
+local function _ru_has_upper(s)
+\ts = tostring(s or "");
+\tif string.find(s, "%u") then return true end
+\tfor c in string.gmatch(s, "[\\208\\209][\\128-\\191]") do if _RU_LO[c] then return true end end
+\treturn false;
+end
+"""
+
+# Keys that MUST NEVER be blindly replaced globally (internal enums, UI layout IDs, short prepositions)
+FORBIDDEN_GLOBAL_KEYS = {
+    "none", "now", "no", "free", "angry", "cross", " of ", " to ", "away",
+    "\\n", ".\\n\\n", "\\n\\n", ".\\n", ",\\n", ")\\n", ").\\n",
+}
+
+
+def apply_utf8_lua_fixes(filename, text):
+    """Patch byte-based string ops to UTF-8 Cyrillic-safe helpers + targeted per-file UI fixes."""
+    base = filename.replace("/", "\\").lower()
+    orig = text
+    need_helpers = False
+
+    if base.endswith("cog_ui.lua"):
+        for old_expr, new_expr in [
+            ('if string.len(text) <= n then return text end\n\n\treturn string.sub(text, 1, math.max(1, n - 2))..".."',
+             'if _ru_u8len(text) <= n then return text end\n\n\treturn _ru_u8sub(text, math.max(1, n - 2))..".."'),
+            ('if string.len(text) <= n then return text end\r\n\r\n\treturn string.sub(text, 1, math.max(1, n - 2))..".."',
+             'if _ru_u8len(text) <= n then return text end\r\n\r\n\treturn _ru_u8sub(text, math.max(1, n - 2))..".."'),
+            ("local n = math.floor(slot.w / G().char_w);", "local n = math.floor(slot.w / (G().char_w + 0.5));"),
+            ("G().char_w * string.len(s)", "(G().char_w + 0.5) * _ru_u8len(s)"),
+            ("g.char_w * string.len(item.words)", "(g.char_w + 0.5) * _ru_u8len(item.words)"),
+            ("string.len(head) * g.char_w", "_ru_u8len(head) * (g.char_w + 0.5)"),
+            ("string.len(line) * geo.char_w", "_ru_u8len(line) * (geo.char_w + 0.5)"),
+            ("string.len(mine.head) * COG_LEDGER_GEOM.char_w", "_ru_u8len(mine.head) * (COG_LEDGER_GEOM.char_w + 0.5)"),
+            ("g.char_w * string.len(it.words)", "(g.char_w + 0.5) * _ru_u8len(it.words)"),
+            ("string.len(it.name) - math.ceil(over / g.char_w)", "_ru_u8len(it.name) - math.ceil(over / (g.char_w + 0.5))"),
+            ("if string.len(name) > 14 and COG_MARKET_SHORT[m]", "if _ru_u8len(name) > 14 and COG_MARKET_SHORT[m]"),
+            ("string.upper(string.sub(parts[1], 1, 1))..string.sub(parts[1], 2)", "_ru_u8cap(parts[1])"),
+            ("string.lower(Cog_Good_Name(", "_ru_u8lower(Cog_Good_Name("),
+            # Targeted Cogs UI display tables (safe: never touches internal enums)
+            ('wp = "tolls",\n\traid = "raids", monopoly = "monopoly"}', 'wp = "пошлины",\n\traid = "набеги", monopoly = "монополия"}'),
+            ('wp = "tolls",\r\n\traid = "raids", monopoly = "monopoly"}', 'wp = "пошлины",\r\n\traid = "набеги", monopoly = "монополия"}'),
+            ('COG_KIND_SHORT = {market = "markets", region = "regions", priv = "posts", fleet = "fleets", wp = "tolls", raid = "raids",\n\tmonopoly = "monopoly"};',
+             'COG_KIND_SHORT = {market = "рынки", region = "области", priv = "факт.", fleet = "флоты", wp = "пошлины", raid = "набеги",\n\tmonopoly = "монополия"};'),
+            ('COG_KIND_SHORT = {market = "markets", region = "regions", priv = "posts", fleet = "fleets", wp = "tolls", raid = "raids",\r\n\tmonopoly = "monopoly"};',
+             'COG_KIND_SHORT = {market = "рынки", region = "области", priv = "факт.", fleet = "флоты", wp = "пошлины", raid = "набеги",\r\n\tmonopoly = "монополия"};'),
+            ('COG_LEVEL_WORDS = {"fondaco", "consulate", "quarter"};',
+             'COG_LEVEL_WORDS = {"фондуко", "консульство", "квартал"};'),
+            ('{kind = "rest", v = rest, name = "others", pct = pct(rest)}',
+             '{kind = "rest", v = rest, name = "прочие", pct = pct(rest)}'),
+            ('value = steers and "steers" or ', 'steers = steers, value = steers and "транз." or '),
+            ('r.value == "steers"', 'r.steers'),
+            ('{{"own", "town", "towns"}, {"post", "post", "posts"}, {"region", "region", "regions"}, {"fleet", "fleet", "fleets"}}',
+             '{{"own", "город", "городов"}, {"post", "фактория", "факторий"}, {"region", "область", "областей"}, {"fleet", "флот", "флотов"}}'),
+            ('#rows.." рынок"..((#rows == 1) and "" or "s")..": "',
+             '"Рынки ("..#rows.."): "'),
+            ('"Папский запрет на торговлю с сарацинами:"',
+             '"Папский запрет торговли с сарацинами:"'),
+            ('монет', 'золота'),
+        ]:
+            text = text.replace(old_expr, new_expr)
+        need_helpers = (text != orig)
+
+    elif base.endswith(("cog_message_box.lua", "fh2_message_box.lua", "gl_message_box.lua")):
+        for old_expr, new_expr in [
+            ("string.len(cur) + 1 + string.len(word)", "_ru_u8len(cur) + 1 + _ru_u8len(word)"),
+            ("string.len(title)", "_ru_u8len(title)"),
+            ("string.len(head)", "_ru_u8len(head)"),
+            ("string.len(subtitle)", "_ru_u8len(subtitle)"),
+            ("local w = string.len(word);", "local w = _ru_u8len(word);"),
+            ("string.sub(title, 1, COG_MESSAGE_BOX_TITLE - 2)", "_ru_u8sub(title, COG_MESSAGE_BOX_TITLE - 2)"),
+            ("string.sub(title, 1, GL_MESSAGE_BOX_TITLE - 2)", "_ru_u8sub(title, GL_MESSAGE_BOX_TITLE - 2)"),
+            ("string.sub(title, 1, FH2_MESSAGE_BOX_TITLE - 2)", "_ru_u8sub(title, FH2_MESSAGE_BOX_TITLE - 2)"),
+            ("string.upper(string.sub(word, 1, 1))..string.sub(word, 2)", "_ru_u8cap(word)"),
+            ("string.lower(tostring(s or \"\"))", "_ru_u8lower(tostring(s or \"\"))"),
+            ('string.find(head, "%l") == nil and string.find(head, "%u") ~= nil',
+             'not _ru_has_lower(head) and _ru_has_upper(head)'),
+            ('string.find(title, "%l") == nil', 'not _ru_has_lower(title)'),
+            ("string.upper(title)", "_ru_u8upper(title)"),
+        ]:
+            text = text.replace(old_expr, new_expr)
+        need_helpers = (text != orig)
+
+    elif base.endswith("gl_faith_panel.lua"):
+        for old_expr, new_expr in [
+            ('if string.len(text) <= n then', 'if _ru_u8len(text) <= n then'),
+            ('return string.sub(text, 1, n - 2).."..";', 'return _ru_u8sub(text, n - 2).."..";'),
+        ]:
+            text = text.replace(old_expr, new_expr)
+        need_helpers = (text != orig)
+
+    elif base.endswith("fh2_bank_ui.lua"):
+        text = text.replace("(Crowns & Coffers)", "(Короны и казна)")
+
+    elif base.endswith("fh2_bank_market.lua"):
+        text = text.replace("string.sub(tostring(FH2_BANK_NEWS[i][2]), 1, 300)", "_ru_u8sub(tostring(FH2_BANK_NEWS[i][2]), 300)")
+        need_helpers = (text != orig)
+
+    elif base.endswith("gl_common.lua"):
+        for old_expr, new_expr in [
+            ("string.lower(string.sub(line, 1, 1))..string.sub(line, 2)", "_ru_u8decap(line)"),
+            ("string.upper(level.name)", "_ru_u8upper(level.name)"),
+            ('num(level.low).." to "..num(level.high)', 'num(level.low).."–"..num(level.high)'),
+            ('string.gsub(text, "\\n?Click the [^\\n]*$", "")', 'string.gsub(text, "\\n?Нажмите[^\\n]*$", "")'),
+        ]:
+            text = text.replace(old_expr, new_expr)
+        need_helpers = (text != orig)
+
+    elif base.endswith("gl_islam_sword.lua"):
+        text = text.replace("string.lower(string.sub(line, 1, 1))..string.sub(line, 2)", "_ru_u8decap(line)")
+        need_helpers = (text != orig)
+
+    elif base.endswith("gl_islam_kit.lua"):
+        for old_expr, new_expr in [
+            ('string.gsub(t, "Click to fold the scales away%.", "Click to close the Mizan.")',
+             'string.gsub(t, "Нажмите, чтобы убрать весы%.", "Нажмите, чтобы закрыть Мизан.")'),
+            ('string.gsub(t, "Click to open the scales%.", "Click to open the Mizan.")',
+             'string.gsub(t, "Нажмите, чтобы открыть весы%.", "Нажмите, чтобы открыть Мизан.")'),
+        ]:
+            text = text.replace(old_expr, new_expr)
+
+    elif base.endswith("gl_heresy_ui.lua"):
+        text = text.replace('return c > 0 and tostring(c) or "free"', 'return c > 0 and tostring(c) or "даром"')
+
+    elif base.endswith("gl_tengri.lua"):
+        text = re.sub(
+            r"string\.upper\(string\.sub\(([^,]+),\s*1,\s*1\)\)\.\.string\.sub\(\1,\s*2\)",
+            r"_ru_u8cap(\1)",
+            text,
+        )
+        text = text.replace('and "при дворе" or "away"', 'and "при дворе" or "вне двора"')
+        text = text.replace('return "angry"', 'return "гнев"') if 'Gl_Tengri_Plaque' not in text else text
+        need_helpers = "_ru_u8cap(" in text
+
+    elif base.endswith("gl_romuva.lua"):
+        text = re.sub(
+            r"string\.upper\(string\.sub\(([^,]+),\s*1,\s*1\)\)\.\.string\.sub\(\1,\s*2\)",
+            r"_ru_u8cap(\1)",
+            text,
+        )
+        text = text.replace('Gl_Romuva_God_Bundle(name, 1)).." to "', 'Gl_Romuva_God_Bundle(name, 1)).." — "')
+        text = text.replace('..Gl_Faith_Bundle_Line(Gl_Romuva_God_Bundle(name, 3)).."»; ничего', '..Gl_Faith_Bundle_Line(Gl_Romuva_God_Bundle(name, 3)).."; ничего')
+        text = text.replace('GL_ROMUVA_PATRON.sacrifice.." ост."', 'GL_ROMUVA_PATRON.sacrifice.." дополнительно"')
+        need_helpers = "_ru_u8cap(" in text
+
+    if need_helpers:
+        text = UTF8_LUA_HELPERS + "\n" + text
+
+    return text, (text != orig)
+
+
 def validate_lua_quotes_and_brackets(filename, text):
     """Verify every line has balanced string literals and file has balanced parens/braces/brackets."""
     stack = []
@@ -407,15 +612,22 @@ def main():
         if "text\\db\\gods_and_laws.loc" in old_ru:
             old_ru_gods_loc = {k: v for k, v, _ in parse_loc(old_ru["text\\db\\gods_and_laws.loc"])}
 
-    # Load merged Lua dictionaries (harvested base + per-mod new translations)
-    # Guard: never allow keys without ASCII letters (e.g. "\n", ": ") or single-char keys
+    # Load merged Lua dictionaries (harvested base + per-mod new translations + v2 fixes)
+    # Guard: strip \n/\t escapes before requiring >= 2 ASCII letters, and block forbidden enum/layout keys!
     trans_map = {}
-    for fn in ["lua_harvested_en_ru.json", "ru_lua_crowns.json", "ru_lua_gods.json", "ru_lua_cogs.json"]:
+    for fn in ["lua_harvested_en_ru.json", "ru_lua_crowns.json", "ru_lua_gods.json", "ru_lua_cogs.json", "ru_lua_v2_fixes.json"]:
         p = os.path.join(DICT_DIR, fn)
         if os.path.exists(p):
             with open(p, encoding="utf-8") as f:
                 d = json.load(f)
-            clean_d = {k: v for k, v in d.items() if len(k.strip()) >= 2 and re.search(r"[A-Za-z]", k)}
+            clean_d = {}
+            for k, v in d.items():
+                if k in FORBIDDEN_GLOBAL_KEYS:
+                    continue
+                stripped = re.sub(r"\\[ntr\\\"']", "", k)
+                if len(stripped.strip()) < 2 or not re.search(r"[A-Za-z]{2,}", stripped):
+                    continue
+                clean_d[k] = v
             trans_map.update(clean_d)
             print(f"Loaded {fn}: {len(clean_d)}/{len(d)} safe entries (merged={len(trans_map)})")
         else:
@@ -444,7 +656,8 @@ def main():
                 continue
             txt = raw.decode("utf-8", "replace")
             new_txt, rep = translate_lua_file(txt, trans_map)
-            if rep > 0:
+            new_txt, utf8_patched = apply_utf8_lua_fixes(k, new_txt)
+            if rep > 0 or utf8_patched:
                 validate_lua_quotes_and_brackets(k, new_txt)
                 out_entries[k] = new_txt.encode("utf-8")
                 total_lua_files += 1
