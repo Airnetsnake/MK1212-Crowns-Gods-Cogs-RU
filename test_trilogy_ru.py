@@ -127,6 +127,17 @@ class TrilogyRuAuditTest(unittest.TestCase):
         bank_ui = self.get_lua("fh2_bank_ui.lua")
         self.assertNotIn("Crowns & Coffers", bank_ui)
 
+    def test_localized_ui_png_textures_exact_dimensions(self):
+        import io
+        from PIL import Image
+        png_keys = [k for k in self.ru if k.endswith(".png")]
+        self.assertEqual(len(png_keys), 239, f"Expected 239 localized PNGs, got {len(png_keys)}")
+        for k in png_keys:
+            self.assertIn(k, self.orig, f"PNG key {k} does not match any original Workshop entry")
+            im_ru = Image.open(io.BytesIO(self.ru[k]))
+            im_orig = Image.open(io.BytesIO(self.orig[k]))
+            self.assertEqual(im_ru.size, im_orig.size, f"Size mismatch for {k}: {im_ru.size} != {im_orig.size}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

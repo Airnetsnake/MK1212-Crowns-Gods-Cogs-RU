@@ -664,6 +664,13 @@ def main():
                 total_replacements += rep
 
     print(f"Translated {total_lua_files} Lua files ({total_replacements} string replacements), ALL syntax-validated!")
+
+    # 3. Generate all 239 localized UI PNG textures (146 Cogs & Caravans + 93 Gods & Laws plaques)
+    from render_trilogy_pngs import generate_all_localized_pngs
+    png_entries = generate_all_localized_pngs(cogs, gods)
+    out_entries.update(png_entries)
+    print(f"Generated {len(png_entries)} localized UI PNG textures (Cogs & Caravans + Gods & Laws plaques)!")
+
     write_pfh4(OUT_PACK, out_entries)
     print(f"Wrote {OUT_PACK}: {len(out_entries)} entries, {os.path.getsize(OUT_PACK):,} bytes")
 
