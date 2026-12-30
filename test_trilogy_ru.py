@@ -138,6 +138,33 @@ class TrilogyRuAuditTest(unittest.TestCase):
             im_orig = Image.open(io.BytesIO(self.orig[k]))
             self.assertEqual(im_ru.size, im_orig.size, f"Size mismatch for {k}: {im_ru.size} != {im_orig.size}")
 
+    def test_cogs_guide_book_and_gl_balance_russian_plus_lua51_compile(self):
+        import os, shutil, subprocess, tempfile
+        geom = self.get_lua("cog_ledger_geom_generated.lua")
+        self.assertIn("С ЧЕГО НАЧАТЬ", geom)
+        self.assertIn("СОДЕРЖАНИЕ", geom)
+        self.assertIn("ПАПСКИЙ ЗАПРЕТ", geom)
+        self.assertIn("СОВЕТЫ ПРАВИТЕЛЮ", geom)
+        self.assertIn('COG_HELP_TITLES = {"С чего начать"', geom)
+        for bad in ("START HERE", "MARKETS AND ROADS", "THE POPE'S BAN", "What the ledger is for"):
+            self.assertNotIn(bad, geom)
+
+        gl_bal = self.get_lua("gl_balance.lua")
+        self.assertIn('"Нижний порог повышен"', gl_bal)
+        self.assertNotIn('"Floor raised"', gl_bal)
+
+        luac = shutil.which("luac")
+        self.assertIsNotNone(luac, "Expected Lua 5.1 luac on PATH")
+        luas = [(k, v) for k, v in sorted(self.ru.items()) if k.endswith(".lua")]
+        self.assertGreaterEqual(len(luas), 35)
+        with tempfile.TemporaryDirectory() as td:
+            for idx, (k, v) in enumerate(luas):
+                fp = os.path.join(td, f"{idx}_{os.path.basename(k)}")
+                with open(fp, "wb") as f:
+                    f.write(v)
+                rc = subprocess.run([luac, "-p", fp], capture_output=True, text=True)
+                self.assertEqual(rc.returncode, 0, f"luac -p failed on {k}:\n{rc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

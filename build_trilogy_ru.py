@@ -535,6 +535,9 @@ def apply_utf8_lua_fixes(filename, text):
         text = text.replace('return "angry"', 'return "гнев"') if 'Gl_Tengri_Plaque' not in text else text
         need_helpers = "_ru_u8cap(" in text
 
+    elif base.endswith("gl_balance.lua"):
+        text = text.replace('"Floor raised"', '"Нижний порог повышен"')
+
     elif base.endswith("gl_romuva.lua"):
         text = re.sub(
             r"string\.upper\(string\.sub\(([^,]+),\s*1,\s*1\)\)\.\.string\.sub\(\1,\s*2\)",
@@ -646,6 +649,7 @@ def main():
         print(f"LOC {lpath}: {total} keys, untranslated={untr}")
 
     # 2. Translate all Lua files that actually receive >= 1 replacement
+    from translate_cogs_hbook import translate_cog_ledger_geom
     total_lua_files = 0
     total_replacements = 0
     for mname, pk in [("crowns", crowns), ("gods", gods), ("cogs", cogs)]:
@@ -653,6 +657,12 @@ def main():
             if not k.endswith(".lua"):
                 continue
             if "geom_generated" in k:
+                if k.replace("/", "\\").lower().endswith("cog_ledger_geom_generated.lua"):
+                    txt = raw.decode("utf-8", "replace")
+                    new_txt = translate_cog_ledger_geom(txt)
+                    validate_lua_quotes_and_brackets(k, new_txt)
+                    out_entries[k] = new_txt.encode("utf-8")
+                    total_lua_files += 1
                 continue
             txt = raw.decode("utf-8", "replace")
             new_txt, rep = translate_lua_file(txt, trans_map)
