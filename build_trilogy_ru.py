@@ -482,7 +482,116 @@ def apply_utf8_lua_fixes(filename, text):
             ("string.upper(title)", "_ru_u8upper(title)"),
         ]:
             text = text.replace(old_expr, new_expr)
+        # Harden News popup text replacement so placeholder "Когги и караваны (3)\n.\n.\n."
+        # never lingers when stepping through queued turn-start events or opening from event feed.
+        if base.endswith("cog_message_box.lua"):
+            P, U, p, en_name = "Cog", "COG", "cog", "Cogs & Caravans"
+        elif base.endswith("fh2_message_box.lua"):
+            P, U, p, en_name = "Fh2", "FH2", "fh2", "Crowns & Coffers"
+        else:
+            P, U, p, en_name = "Gl", "GL", "gl", "Gods & Laws"
+
+        old_slot_of = (
+            f"function {P}_News_Slot_Of(text)\n"
+            f"\tlocal mark = {U}_NEWS_NAME..\" (\";\n\n"
+            f"\tif string.sub(text, 1, string.len(mark)) ~= mark then\n"
+            f"\t\treturn nil;\n"
+            f"\tend\n\n"
+            f"\tlocal n = tonumber(string.match(string.sub(text, string.len(mark) + 1, string.len(mark) + 3), \"(%d+)\"));"
+        )
+        new_slot_of = (
+            f"function {P}_News_Slot_Of(text)\n"
+            f"\ttext = tostring(text or \"\");\n"
+            f"\tlocal _, e = string.find(text, {U}_NEWS_NAME..\" (\", 1, true);\n"
+            f"\tif e == nil then\n"
+            f"\t\t_, e = string.find(text, \"{en_name} (\", 1, true);\n"
+            f"\tend\n"
+            f"\tif e == nil then\n"
+            f"\t\treturn nil;\n"
+            f"\tend\n\n"
+            f"\tlocal n = tonumber(string.match(string.sub(text, e + 1, e + 4), \"(%d+)\"));"
+        )
+        assert old_slot_of in text, f"Expected {P}_News_Slot_Of block in {base}"
+        text = text.replace(old_slot_of, new_slot_of, 1)
+
+        old_text_find = f"\t\tlocal text = {P}_News_Find({P}_News_Find(sub, \"textview_with_sub\"), \"Text\");"
+        new_text_find = (
+            f"\t\tlocal tv = {P}_News_Find(sub, \"textview_with_sub\") "
+            f"or {P}_News_Find(standard, \"textview_with_sub\") "
+            f"or {P}_News_Find(events, \"textview_with_sub\");\n"
+            f"\t\tlocal text = {P}_News_Find(tv, \"Text\");"
+        )
+        assert old_text_find in text, f"Expected {P}_News_Find textview_with_sub line in {base}"
+        text = text.replace(old_text_find, new_text_find, 1)
+
+        old_show = f"\t\tcm:show_message_event(cm:get_local_faction(), key..\"_title\", key..\"_primary\", key..\"_secondary\", true, {U}_NEWS_PICTURE);"
+        new_show = (
+            old_show + "\n"
+            f"\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.1);\n"
+            f"\t\tcm:add_time_trigger(\"{p}_news_apply2\", 0.35);"
+        )
+        assert old_show in text, f"Expected show_message_event in {base}"
+        text = text.replace(old_show, new_show, 1)
+
+        old_listeners = (
+            f"function {P}_Add_News_Listeners()\n"
+            f"\tcm:add_listener(\"PanelOpened_{P}_News\", \"PanelOpenedCampaign\",\n"
+            f"\t\tfunction(context) return context.string == \"events\" end,\n"
+            f"\t\tfunction(context)\n"
+            f"\t\t\t{U}_NEWS.open = true;\n"
+            f"\t\t\t{P}_Events_Opened(\"opened\");\n"
+            f"\t\tend, true);\n"
+            f"\tcm:add_listener(\"PanelClosed_{P}_News\", \"PanelClosedCampaign\",\n"
+            f"\t\tfunction(context) return context.string == \"events\" end,\n"
+            f"\t\tfunction(context) {U}_NEWS.open = false end, true);\n\n\n"
+            f"\tcm:add_listener(\"MouseOn_{P}_News\", \"ComponentMouseOn\", true,\n"
+            f"\t\tfunction(context)\n"
+            f"\t\t\tif {U}_NEWS.open then\n"
+            f"\t\t\t\t{P}_Events_Opened(\"mouse\");\n"
+            f"\t\t\tend\n"
+            f"\t\tend, true);\n"
+            f"end"
+        )
+        new_listeners = (
+            f"function {P}_Add_News_Listeners()\n"
+            f"\tcm:add_listener(\"PanelOpened_{P}_News\", \"PanelOpenedCampaign\",\n"
+            f"\t\tfunction(context) return context.string == \"events\" end,\n"
+            f"\t\tfunction(context)\n"
+            f"\t\t\t{U}_NEWS.open = true;\n"
+            f"\t\t\t{P}_Events_Opened(\"opened\");\n"
+            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.05);\n"
+            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply2\", 0.25);\n"
+            f"\t\tend, true);\n"
+            f"\tcm:add_listener(\"PanelClosed_{P}_News\", \"PanelClosedCampaign\",\n"
+            f"\t\tfunction(context) return context.string == \"events\" end,\n"
+            f"\t\tfunction(context) {U}_NEWS.open = false end, true);\n"
+            f"\tcm:add_listener(\"TimeTrigger_{P}_News\", \"TimeTrigger\",\n"
+            f"\t\tfunction(context) return context.string == \"{p}_news_apply\" or context.string == \"{p}_news_apply2\" end,\n"
+            f"\t\tfunction(context) {P}_Events_Opened(\"timer\") end, true);\n"
+            f"\tcm:add_listener(\"Click_{P}_News\", \"ComponentLClickUp\", true,\n"
+            f"\t\tfunction(context)\n"
+            f"\t\t\t{P}_Events_Opened(\"click\");\n"
+            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.05);\n"
+            f"\t\tend, true);\n"
+            f"\tcm:add_listener(\"MouseOn_{P}_News\", \"ComponentMouseOn\", true,\n"
+            f"\t\tfunction(context)\n"
+            f"\t\t\t{P}_Events_Opened(\"mouse\");\n"
+            f"\t\tend, true);\n"
+            f"end"
+        )
+        assert old_listeners in text, f"Expected {P}_Add_News_Listeners block in {base}"
+        text = text.replace(old_listeners, new_listeners, 1)
         need_helpers = (text != orig)
+
+    elif base.endswith("fh2_bank_finances.lua"):
+        text = text.replace(
+            'revenue = Fh2_Parse_Number(string.match(tooltip, "Income:%s*([%d%.,]+)"));',
+            'revenue = Fh2_Parse_Number(string.match(tooltip, "Доход[^:]*:%s*([%d%.,]+)") or string.match(tooltip, "Income:%s*([%d%.,]+)"));',
+        )
+        text = text.replace(
+            'expenses = Fh2_Parse_Number(string.match(tooltip, "Expenses:%s*([%d%.,]+)"));',
+            'expenses = Fh2_Parse_Number(string.match(tooltip, "Расход[^:]*:%s*([%d%.,]+)") or string.match(tooltip, "Expenses:%s*([%d%.,]+)"));',
+        )
 
     elif base.endswith("gl_faith_panel.lua"):
         for old_expr, new_expr in [

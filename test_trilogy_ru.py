@@ -153,6 +153,20 @@ class TrilogyRuAuditTest(unittest.TestCase):
         self.assertIn('"Нижний порог повышен"', gl_bal)
         self.assertNotIn('"Floor raised"', gl_bal)
 
+        for fname, trig in [
+            ("cog_message_box.lua", "cog_news_apply"),
+            ("fh2_message_box.lua", "fh2_news_apply"),
+            ("gl_message_box.lua", "gl_news_apply"),
+        ]:
+            mb = self.get_lua(fname)
+            self.assertIn(trig, mb)
+            self.assertIn("ComponentLClickUp", mb)
+            self.assertIn("string.find(text,", mb)
+
+        fin = self.get_lua("fh2_bank_finances.lua")
+        self.assertIn("Доход", fin)
+        self.assertIn("Расход", fin)
+
         luac = shutil.which("luac")
         self.assertIsNotNone(luac, "Expected Lua 5.1 luac on PATH")
         luas = [(k, v) for k, v in sorted(self.ru.items()) if k.endswith(".lua")]
