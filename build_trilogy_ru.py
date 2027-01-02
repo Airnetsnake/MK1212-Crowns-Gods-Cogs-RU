@@ -482,105 +482,116 @@ def apply_utf8_lua_fixes(filename, text):
             ("string.upper(title)", "_ru_u8upper(title)"),
         ]:
             text = text.replace(old_expr, new_expr)
-        # Harden News popup text replacement so placeholder "Когги и караваны (3)\n.\n.\n."
-        # never lingers when stepping through queued turn-start events or opening from event feed.
+        # Display dynamic News via the mod's own native paged dialogue box (ui/common ui/dialogue_box)
+        # instead of emitting blank placeholder "Когги и караваны (1)\n.\n.\n." events that rely on
+        # fragile GetStateText/events DOM scraping. Keeps all original listeners untouched (zero new hooks).
         if base.endswith("cog_message_box.lua"):
-            P, U, p, en_name = "Cog", "COG", "cog", "Cogs & Caravans"
+            P, U = "Cog", "COG"
         elif base.endswith("fh2_message_box.lua"):
-            P, U, p, en_name = "Fh2", "FH2", "fh2", "Crowns & Coffers"
+            P, U = "Fh2", "FH2"
+            # Crowns & Coffers ships only Fh2_Message_Box (no _Paged helper); inject UTF-8-aware
+            # Fh2_Message_Box_Wrap / _Pages / _Paged mirroring Cog_Message_Box_Paged.
+            fh2_paged = (
+                "FH2_MESSAGE_BOX_WRAP = 36;\n"
+                "FH2_MESSAGE_BOX_MAX_SINGLE = 7;\n"
+                "FH2_MESSAGE_BOX_BODY_LINES = 5;\n"
+                "FH2_MESSAGE_BOX_TITLE = 26;\n\n"
+                "function Fh2_Message_Box_Wrap(text)\n"
+                "\tlocal lines = {};\n"
+                "\tfor para in string.gmatch(text..\"\\n\", \"([^\\n]*)\\n\") do\n"
+                "\t\tlocal lead = string.match(para, \"^(%s*)\") or \"\";\n"
+                "\t\tlocal cur = \"\";\n"
+                "\t\tfor word in string.gmatch(para, \"%S+\") do\n"
+                "\t\t\tif cur == \"\" then\n"
+                "\t\t\t\tcur = lead..word;\n"
+                "\t\t\telseif _ru_u8len(cur) + 1 + _ru_u8len(word) <= FH2_MESSAGE_BOX_WRAP then\n"
+                "\t\t\t\tcur = cur..\" \"..word;\n"
+                "\t\t\telse\n"
+                "\t\t\t\ttable.insert(lines, cur);\n"
+                "\t\t\t\tcur = word;\n"
+                "\t\t\tend\n"
+                "\t\tend\n"
+                "\t\ttable.insert(lines, cur);\n"
+                "\tend\n"
+                "\treturn lines;\n"
+                "end\n\n"
+                "function Fh2_Message_Box_Pages(body)\n"
+                "\tlocal pages = {};\n"
+                "\tlocal i = 1;\n"
+                "\tlocal size = FH2_MESSAGE_BOX_BODY_LINES;\n"
+                "\twhile i <= #body do\n"
+                "\t\twhile i <= #body and body[i] == \"\" do i = i + 1; end\n"
+                "\t\tif i > #body then break; end\n"
+                "\t\tlocal j = math.min(i + size - 1, #body);\n"
+                "\t\tif j < #body and body[j + 1] ~= \"\" then\n"
+                "\t\t\tfor k = j, math.max(i + 3, j - 2), -1 do\n"
+                "\t\t\t\tif body[k + 1] == \"\" then j = k; break; end\n"
+                "\t\t\tend\n"
+                "\t\tend\n"
+                "\t\tlocal page = {};\n"
+                "\t\tfor k = i, j do table.insert(page, body[k]); end\n"
+                "\t\twhile #page > 0 and page[#page] == \"\" do table.remove(page); end\n"
+                "\t\ttable.insert(pages, page);\n"
+                "\t\ti = j + 1;\n"
+                "\tend\n"
+                "\treturn pages;\n"
+                "end\n\n"
+                "function Fh2_Message_Box_Paged(text, on_accept, on_cancel, allow_cancel)\n"
+                "\tif allow_cancel == nil then allow_cancel = true; end\n"
+                "\tlocal title, rest = string.match(text, \"^([^\\n]*)\\n(.*)$\");\n"
+                "\tlocal lines = Fh2_Message_Box_Wrap(text);\n"
+                "\tif title == nil or #lines <= FH2_MESSAGE_BOX_MAX_SINGLE then\n"
+                "\t\treturn Fh2_Message_Box(text, on_accept, on_cancel, allow_cancel);\n"
+                "\tend\n"
+                "\tif _ru_u8len(title) > FH2_MESSAGE_BOX_TITLE then\n"
+                "\t\tlocal head = string.match(title, \"^([^:]+):\");\n"
+                "\t\tif head and _ru_u8len(head) <= FH2_MESSAGE_BOX_TITLE then\n"
+                "\t\t\ttitle = head;\n"
+                "\t\telse\n"
+                "\t\t\ttitle = _ru_u8sub(title, FH2_MESSAGE_BOX_TITLE - 2)..\"..\";\n"
+                "\t\tend\n"
+                "\tend\n"
+                "\tlocal pages = Fh2_Message_Box_Pages(Fh2_Message_Box_Wrap(rest));\n"
+                "\tlocal count = #pages;\n"
+                "\tif count <= 1 then\n"
+                "\t\treturn Fh2_Message_Box(text, on_accept, on_cancel, allow_cancel);\n"
+                "\tend\n"
+                "\tlocal show;\n"
+                "\tshow = function(n)\n"
+                "\t\tlocal body = table.concat(pages[n], \"\\n\");\n"
+                "\t\tif n == count then\n"
+                "\t\t\tFh2_Message_Box(title..\" (\"..n..\"/\"..count..\")\\n\"..body, on_accept, on_cancel, allow_cancel);\n"
+                "\t\telse\n"
+                "\t\t\tlocal footer = allow_cancel and \"Галочка: далее. Крестик: отмена.\" or \"Галочка: далее. Крестик: закрыть.\";\n"
+                "\t\t\tFh2_Message_Box(title..\" (\"..n..\"/\"..count..\")\\n\"..body..\"\\n\"..footer,\n"
+                "\t\t\t\tfunction() show(n + 1) end, allow_cancel and on_cancel or nil, true);\n"
+                "\t\tend\n"
+                "\tend\n"
+                "\treturn show(1);\n"
+                "end\n\n"
+            )
+            assert "FH2_NEWS_NAME =" in text, "Expected FH2_NEWS_NAME in fh2_message_box.lua"
+            text = text.replace("FH2_NEWS_NAME =", fh2_paged + "FH2_NEWS_NAME =", 1)
         else:
-            P, U, p, en_name = "Gl", "GL", "gl", "Gods & Laws"
-
-        old_slot_of = (
-            f"function {P}_News_Slot_Of(text)\n"
-            f"\tlocal mark = {U}_NEWS_NAME..\" (\";\n\n"
-            f"\tif string.sub(text, 1, string.len(mark)) ~= mark then\n"
-            f"\t\treturn nil;\n"
-            f"\tend\n\n"
-            f"\tlocal n = tonumber(string.match(string.sub(text, string.len(mark) + 1, string.len(mark) + 3), \"(%d+)\"));"
+            P, U = "Gl", "GL"
+        old_show = (
+            f"\tlocal ok, err = pcall(function()\n"
+            f"\t\tcm:show_message_event(cm:get_local_faction(), key..\"_title\", key..\"_primary\", key..\"_secondary\", true, {U}_NEWS_PICTURE);\n"
+            f"\tend);"
         )
-        new_slot_of = (
-            f"function {P}_News_Slot_Of(text)\n"
-            f"\ttext = tostring(text or \"\");\n"
-            f"\tlocal _, e = string.find(text, {U}_NEWS_NAME..\" (\", 1, true);\n"
-            f"\tif e == nil then\n"
-            f"\t\t_, e = string.find(text, \"{en_name} (\", 1, true);\n"
-            f"\tend\n"
-            f"\tif e == nil then\n"
-            f"\t\treturn nil;\n"
-            f"\tend\n\n"
-            f"\tlocal n = tonumber(string.match(string.sub(text, e + 1, e + 4), \"(%d+)\"));"
-        )
-        assert old_slot_of in text, f"Expected {P}_News_Slot_Of block in {base}"
-        text = text.replace(old_slot_of, new_slot_of, 1)
-
-        old_text_find = f"\t\tlocal text = {P}_News_Find({P}_News_Find(sub, \"textview_with_sub\"), \"Text\");"
-        new_text_find = (
-            f"\t\tlocal tv = {P}_News_Find(sub, \"textview_with_sub\") "
-            f"or {P}_News_Find(standard, \"textview_with_sub\") "
-            f"or {P}_News_Find(events, \"textview_with_sub\");\n"
-            f"\t\tlocal text = {P}_News_Find(tv, \"Text\");"
-        )
-        assert old_text_find in text, f"Expected {P}_News_Find textview_with_sub line in {base}"
-        text = text.replace(old_text_find, new_text_find, 1)
-
-        old_show = f"\t\tcm:show_message_event(cm:get_local_faction(), key..\"_title\", key..\"_primary\", key..\"_secondary\", true, {U}_NEWS_PICTURE);"
         new_show = (
-            old_show + "\n"
-            f"\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.1);\n"
-            f"\t\tcm:add_time_trigger(\"{p}_news_apply2\", 0.35);"
-        )
-        assert old_show in text, f"Expected show_message_event in {base}"
-        text = text.replace(old_show, new_show, 1)
-
-        old_listeners = (
-            f"function {P}_Add_News_Listeners()\n"
-            f"\tcm:add_listener(\"PanelOpened_{P}_News\", \"PanelOpenedCampaign\",\n"
-            f"\t\tfunction(context) return context.string == \"events\" end,\n"
-            f"\t\tfunction(context)\n"
-            f"\t\t\t{U}_NEWS.open = true;\n"
-            f"\t\t\t{P}_Events_Opened(\"opened\");\n"
-            f"\t\tend, true);\n"
-            f"\tcm:add_listener(\"PanelClosed_{P}_News\", \"PanelClosedCampaign\",\n"
-            f"\t\tfunction(context) return context.string == \"events\" end,\n"
-            f"\t\tfunction(context) {U}_NEWS.open = false end, true);\n\n\n"
-            f"\tcm:add_listener(\"MouseOn_{P}_News\", \"ComponentMouseOn\", true,\n"
-            f"\t\tfunction(context)\n"
-            f"\t\t\tif {U}_NEWS.open then\n"
-            f"\t\t\t\t{P}_Events_Opened(\"mouse\");\n"
+            f"\tlocal ok, err = pcall(function()\n"
+            f"\t\tif cm and cm.is_ui_created then\n"
+            f"\t\t\tlocal msg_body = body;\n"
+            f"\t\t\tif subtitle and subtitle ~= \"\" and subtitle ~= title then\n"
+            f"\t\t\t\tmsg_body = subtitle..\"\\n\\n\"..body;\n"
             f"\t\t\tend\n"
-            f"\t\tend, true);\n"
-            f"end"
+            f"\t\t\t{P}_Message_Box_Paged(title..\"\\n\"..msg_body, nil, nil, false);\n"
+            f"\t\tend\n"
+            f"\tend);"
         )
-        new_listeners = (
-            f"function {P}_Add_News_Listeners()\n"
-            f"\tcm:add_listener(\"PanelOpened_{P}_News\", \"PanelOpenedCampaign\",\n"
-            f"\t\tfunction(context) return context.string == \"events\" end,\n"
-            f"\t\tfunction(context)\n"
-            f"\t\t\t{U}_NEWS.open = true;\n"
-            f"\t\t\t{P}_Events_Opened(\"opened\");\n"
-            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.05);\n"
-            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply2\", 0.25);\n"
-            f"\t\tend, true);\n"
-            f"\tcm:add_listener(\"PanelClosed_{P}_News\", \"PanelClosedCampaign\",\n"
-            f"\t\tfunction(context) return context.string == \"events\" end,\n"
-            f"\t\tfunction(context) {U}_NEWS.open = false end, true);\n"
-            f"\tcm:add_listener(\"TimeTrigger_{P}_News\", \"TimeTrigger\",\n"
-            f"\t\tfunction(context) return context.string == \"{p}_news_apply\" or context.string == \"{p}_news_apply2\" end,\n"
-            f"\t\tfunction(context) {P}_Events_Opened(\"timer\") end, true);\n"
-            f"\tcm:add_listener(\"Click_{P}_News\", \"ComponentLClickUp\", true,\n"
-            f"\t\tfunction(context)\n"
-            f"\t\t\t{P}_Events_Opened(\"click\");\n"
-            f"\t\t\tcm:add_time_trigger(\"{p}_news_apply\", 0.05);\n"
-            f"\t\tend, true);\n"
-            f"\tcm:add_listener(\"MouseOn_{P}_News\", \"ComponentMouseOn\", true,\n"
-            f"\t\tfunction(context)\n"
-            f"\t\t\t{P}_Events_Opened(\"mouse\");\n"
-            f"\t\tend, true);\n"
-            f"end"
-        )
-        assert old_listeners in text, f"Expected {P}_Add_News_Listeners block in {base}"
-        text = text.replace(old_listeners, new_listeners, 1)
+        assert old_show in text, f"Expected cm:show_message_event block in {base}"
+        text = text.replace(old_show, new_show, 1)
         need_helpers = (text != orig)
 
     elif base.endswith("fh2_bank_finances.lua"):

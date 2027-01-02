@@ -153,31 +153,91 @@ class TrilogyRuAuditTest(unittest.TestCase):
         self.assertIn('"Нижний порог повышен"', gl_bal)
         self.assertNotIn('"Floor raised"', gl_bal)
 
-        for fname, trig in [
-            ("cog_message_box.lua", "cog_news_apply"),
-            ("fh2_message_box.lua", "fh2_news_apply"),
-            ("gl_message_box.lua", "gl_news_apply"),
+        for fname, pfx in [
+            ("cog_message_box.lua", "Cog"),
+            ("fh2_message_box.lua", "Fh2"),
+            ("gl_message_box.lua", "Gl"),
         ]:
             mb = self.get_lua(fname)
-            self.assertIn(trig, mb)
-            self.assertIn("ComponentLClickUp", mb)
-            self.assertIn("string.find(text,", mb)
+            self.assertIn(f"function {pfx}_Message_Box_Paged(", mb)
+            self.assertIn(f"{pfx}_Message_Box_Paged(title..", mb)
+            self.assertNotIn("cm:show_message_event(", mb)
+            self.assertNotIn("cog_news_diag.log", mb)
+            self.assertNotIn("_Is_In_Event_Tree", mb)
 
         fin = self.get_lua("fh2_bank_finances.lua")
         self.assertIn("Доход", fin)
         self.assertIn("Расход", fin)
 
         luac = shutil.which("luac")
+        lua = shutil.which("lua")
         self.assertIsNotNone(luac, "Expected Lua 5.1 luac on PATH")
+        self.assertIsNotNone(lua, "Expected Lua 5.1 lua on PATH")
         luas = [(k, v) for k, v in sorted(self.ru.items()) if k.endswith(".lua")]
         self.assertGreaterEqual(len(luas), 35)
         with tempfile.TemporaryDirectory() as td:
+            mb_paths = {}
             for idx, (k, v) in enumerate(luas):
-                fp = os.path.join(td, f"{idx}_{os.path.basename(k)}")
+                bn = os.path.basename(k)
+                fp = os.path.join(td, f"{idx}_{bn}")
                 with open(fp, "wb") as f:
                     f.write(v)
                 rc = subprocess.run([luac, "-p", fp], capture_output=True, text=True)
                 self.assertEqual(rc.returncode, 0, f"luac -p failed on {k}:\n{rc.stderr}")
+                if bn in ("cog_message_box.lua", "fh2_message_box.lua", "gl_message_box.lua"):
+                    mb_paths[bn] = fp
+
+            # Real Lua 5.1 runtime test of Cog_News, Fh2_News, AND Gl_News (short + multi-page RU)!
+            harness = r"""
+local boxes = {}
+function Cog_Log(m) if string.find(tostring(m), "ERROR", 1, true) then error("COG_ERR: "..m) end end
+function Fh2_Log(m) if string.find(tostring(m), "ERROR", 1, true) then error("FH2_ERR: "..m) end end
+function Gl_Log(m)  if string.find(tostring(m), "ERROR", 1, true) then error("GL_ERR: "..m) end end
+function UIComponent(x) return x end
+local function mk_cm()
+    local cur_name = nil
+    local dy_text = { SetStateText = function(_, t) table.insert(boxes, t) end }
+    local ok_g = { SetVisible = function() end }
+    local both_g = { SetVisible = function() end }
+    local dlg = {
+        Find = function(_, k)
+            if k == "DY_text" then return dy_text elseif k == "both_group" then return both_g elseif k == "ok_group" then return ok_g end
+        end,
+        SetVisible = function() end, LockPriority = function() end, UnLockPriority = function() end, Visible = function() return false end,
+    }
+    local root = {
+        CreateComponent = function(_, name) cur_name = name end,
+        Find = function(_, k) if k == cur_name then return dlg end return nil end,
+    }
+    return {
+        is_ui_created = true,
+        ui_root = function() return root end,
+        show_message_event = function() error("must not call show_message_event") end,
+        add_listener = function() end,
+        add_time_trigger = function() end,
+        register_saving_game_callback = function() end,
+        register_loading_game_callback = function() end,
+    }
+end
+cm = mk_cm()
+dofile(arg[1]); dofile(arg[2]); dofile(arg[3])
+local long_ru = "Первая строка длинного торгового отчёта для проверки переноса.\n\nВторая строка о доходах рынков и новых караванах.\n\nТретья строка о положении дел в соседних землях.\n\nЧетвёртая строка о ценах на зерно, железо и соль."
+Cog_News("Открыт новый путь: Лондон — Брюгге.", "Когги и караваны, 1212", "Купеческие письма")
+Cog_News(long_ru, "Когги и караваны, 1212", "Купеческие письма")
+Fh2_News("Банк Генуи одобрил заём в 2000 золота.", "Короны и казна", "Банкиры")
+Fh2_News(long_ru, "Короны и казна", "Банкиры")
+Gl_News("Папа благословил ваш поход.", "Боги и законы", "Церковные вести")
+Gl_News(long_ru, "Боги и законы", "Церковные вести")
+assert(#boxes == 6, "Expected 6 dialogue boxes created across Cog/Fh2/Gl, got "..#boxes)
+"""
+            hp = os.path.join(td, "news_rt.lua")
+            with open(hp, "w", encoding="utf-8") as f:
+                f.write(harness)
+            rc = subprocess.run(
+                [lua, hp, mb_paths["cog_message_box.lua"], mb_paths["fh2_message_box.lua"], mb_paths["gl_message_box.lua"]],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(rc.returncode, 0, f"Lua 5.1 News runtime test failed:\n{rc.stderr}")
 
 
 if __name__ == "__main__":
